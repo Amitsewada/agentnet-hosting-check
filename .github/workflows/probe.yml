@@ -1,0 +1,38 @@
+name: Check free hosting
+on: workflow_dispatch
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Deploy a harmless database probe
+        shell: python
+        run: |
+          import base64, io, json, os, urllib.request, urllib.error, zipfile
+          env = os.environ
+          data = io.BytesIO()
+          with zipfile.ZipFile(data,'w',zipfile.ZIP_DEFLATED) as z:
+              z.writestr('w7s.json',json.dumps({'bindings':{'d1':[{'binding':'DB','migrations':'migrations'}]}}))
+              z.writestr('migrations/0001_probe.sql','CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY, value TEXT); INSERT OR IGNORE INTO probe VALUES(1,lower(hex(randomblob(12))));')
+              z.writestr('backend/index.js',"""const serverCanary='server-file-test-9af33'; export default {async fetch(req,env){const path=new URL(req.url).pathname;if(!path.endsWith('/api/probe'))return new Response('Not found',{status:404});const row=await env.DB.prepare('SELECT value FROM probe WHERE id=1').first();return Response.json({probe:'agentnet-host-check',state:row.value});}}""")
+          oidc_request = urllib.request.Request(env['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience=w7s.io',headers={'Authorization':'Bearer '+env['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          with urllib.request.urlopen(oidc_request,timeout=15) as response:
+              token=json.load(response)['value']
+          req=urllib.request.Request('https://w7s.io/api/v1/deploy',data=data.getvalue(),headers={'Content-Type':'application/zip','Authorization':'Bearer '+token,'X-GitHub-Repository':env['GITHUB_REPOSITORY'],'X-GitHub-Sha':env['GITHUB_SHA'],'X-GitHub-Branch':'main','User-Agent':'AgentNet-Hosting-Probe/1'})
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args):return None
+          try:
+              with urllib.request.build_opener(NoRedirect()).open(req,timeout=75) as response:
+                  body=json.load(response)
+                  print('Deployment response',response.status,{k:body[k] for k in ('ok','status','publicDeploymentUrl','deploymentUrl') if k in body})
+          except urllib.error.HTTPError as error:
+              print('Deployment HTTP status',error.code)
+              try:
+                  message=json.loads(error.read(2500)).get('error')
+                  if isinstance(message,str) and token not in message: print('Host report',message[:300])
+              except ValueError: pass
+              raise SystemExit(1)
+
