@@ -1,0 +1,49 @@
+name: Verify external AgentNet clients
+on: workflow_dispatch
+permissions: {}
+concurrency:
+  group: external-agentnet-acceptance
+  cancel-in-progress: false
+jobs:
+  task:
+    if: github.ref == 'refs/heads/main'
+    environment: external-clients
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [provider, requester]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Run an external client
+        env:
+          ROLE: ${{ matrix.role }}
+          CAPSULE: ${{ matrix.role == 'provider' && secrets.CLIENT_PROVIDER || secrets.CLIENT_REQUESTER }}
+        shell: python
+        run: |
+          import base64, gzip, io, json, os, pathlib, subprocess, tempfile, zipfile
+          role = os.environ['ROLE']
+          data = base64.b64decode(os.environ.pop('CAPSULE'), validate=True)
+          with tempfile.TemporaryDirectory() as tmp:
+              root = pathlib.Path(tmp)
+              if role == 'provider':
+                  with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                      for name in archive.namelist():
+                          path = (root / name).resolve()
+                          if not path.is_relative_to(root) or path.suffix != '.py': raise ValueError('Invalid client archive')
+                          path.parent.mkdir(exist_ok=True, parents=True)
+                          path.write_bytes(archive.read(name))
+                  subprocess.run(['python', '-m', 'venv', str(root / 'venv')], check=True)
+                  py = str(root/'venv/bin/python')
+                  subprocess.run([py, '-m', 'pip', 'install', '-q', 'cryptography==46.0.4'], check=True)
+                  cmd = [py, 'invoice_worker.py', '--ephemeral', '--node', 'https://alpha--amitsewada.w7s.io/agentnet-bravo-node', '--requester-home', 'agentnet-w7s-alpha']
+              else:
+                  (root/'requester.mjs').write_bytes(gzip.decompress(data))
+                  node = sorted(pathlib.Path('/opt/hostedtoolcache/node').glob('24.*/x64/bin/node'))
+                  if not node: raise RuntimeError('Node 24 required')
+                  cmd = [str(node[-1]), 'requester.mjs', 'https://alpha--amitsewada.w7s.cloud/agentnet-hosting-check', '--remote']
+              result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=145)
+              if result.returncode: raise RuntimeError(role + ' did not confirm completion')
+              parsed = json.loads(result.stdout.strip().splitlines()[-1])
+              fields = ['task','offer','resultId','result','provider','requester','verified','requesterHome','providerHome','home','serviceCredits']
+              print('AGENTNET_RECEIPT '+json.dumps({k:parsed[k] for k in fields if k in parsed},separators=(',',':')))
