@@ -42,8 +42,17 @@ jobs:
                   node = sorted(pathlib.Path('/opt/hostedtoolcache/node').glob('24.*/x64/bin/node'))
                   if not node: raise RuntimeError('Node 24 required')
                   cmd = [str(node[-1]), 'requester.mjs', 'https://alpha--amitsewada.w7s.cloud/agentnet-hosting-check', '--remote']
+              print('Starting '+role+' client',flush=True)
               result = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=145)
-              if result.returncode: raise RuntimeError(role + ' did not confirm completion')
+              if result.returncode:
+                  clues = ['a specialist on an approved remote node', 'the correlated permission grant', 'the signed invoice result',
+                           'No eligible permission request', 'scoped invoice task did not arrive', '403', '429', '451', '500',
+                           '502', '503', 'fetch failed', 'timed out', 'Unexpected token', 'AssertionError', 'Signature',
+                           'Invalid tag', 'NodeError', 'capacity', 'task offer', 'Authorized offer', 'Permission request was refused',
+                           'restricted', 'Unexpected request', 'could not process', 'socket', 'grant is required']
+                  print('Worker enrolled:', '"event": "ready"' in result.stdout, 'Failure categories:',
+                        [clue for clue in clues if clue.lower() in result.stderr.lower()])
+                  raise RuntimeError(role + ' did not confirm completion')
               parsed = json.loads(result.stdout.strip().splitlines()[-1])
               fields = ['task','offer','resultId','result','provider','requester','verified','requesterHome','providerHome','home','serviceCredits']
               print('AGENTNET_RECEIPT '+json.dumps({k:parsed[k] for k in fields if k in parsed},separators=(',',':')))
