@@ -18,6 +18,7 @@ jobs:
           PART4: ${{ secrets.RUNTIME_4 }}
           PART5: ${{ secrets.RUNTIME_5 }}
           ARCHIVE_SHA: ${{ secrets.ARCHIVE_SHA }}
+          EXTERNAL_PIN: ${{ vars.EXTERNAL_PIN }}
           SETTINGS: ${{ secrets.NODE_SETTINGS }}
           NODE_SECRETS: ${{ secrets.NODE_SECRETS }}
         shell: python
@@ -26,6 +27,20 @@ jobs:
           env=os.environ
           archive=base64.b64decode(''.join(env['PART'+str(n)] for n in range(1,6)),validate=True)
           assert hashlib.sha256(archive).hexdigest()==env['ARCHIVE_SHA']
+          if env.get('EXTERNAL_PIN'):
+              from urllib.parse import urlsplit
+              settings=json.loads(env['SETTINGS'])
+              pin=json.loads(env['EXTERNAL_PIN'])
+              assert set(pin)=={'node','url','region','pub'} and pin['region'] in json.loads(settings['NODE_DISCOVERY_REGIONS'])
+              route=urlsplit(pin['url'])
+              assert route.scheme=='https' and route.netloc==route.hostname and not (route.path or route.query or route.fragment)
+              peers=json.loads(settings['NODE_TRUSTED_NODES'])
+              assert len(peers)==1 and peers[0]['node']!=pin['node'] and peers[0]['pub']!=pin['pub']
+              settings['NODE_TRUSTED_NODES']=json.dumps([*peers,pin],separators=(',',':'))
+              hosts=json.loads(settings['NODE_DISCOVERY_HOSTS'])
+              settings['NODE_DISCOVERY_HOSTS']=json.dumps(sorted(set([*hosts,route.hostname])))
+              settings['PEER_HTTPS_URL']=pin['url']
+              env['SETTINGS']=json.dumps(settings,separators=(',',':'))
           token_request=urllib.request.Request(env['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience=w7s.io',headers={'Authorization':'Bearer '+env['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
           with urllib.request.urlopen(token_request,timeout=15) as response: token=json.load(response)['value']
           headers={'Content-Type':'application/zip','Authorization':'Bearer '+token,'X-GitHub-Repository':env['GITHUB_REPOSITORY'],'X-GitHub-Sha':env['GITHUB_SHA'],'X-GitHub-Branch':env['GITHUB_REF_NAME'],'User-Agent':'AgentNet-Release/1'}
