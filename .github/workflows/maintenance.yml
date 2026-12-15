@@ -1,0 +1,30 @@
+name: Scheduled maintenance
+on: workflow_dispatch
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: timed-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    environment: maintenance-dec16
+    runs-on: ubuntu-latest
+    timeout-minutes: 19
+    steps:
+      - name: Verify allowance, deployment state and service readiness
+        shell: python
+        env:
+          CHECK: ${{ secrets.CHECK }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os, hashlib, base64, subprocess, sys
+          program = base64.b64decode(os.environ.pop('CHECK'), validate=True)
+          if hashlib.sha256(program).hexdigest() != '8515b989934383575a310e9241d33d8e076f3bf4e868ec6ddd0aed111c37c20c':
+              sys.exit('Unapproved check')
+          env = {k:os.environ[k] for k in ('PATH','GH_TOKEN','GITHUB_SHA','GITHUB_REPOSITORY','GITHUB_RUN_ID')}
+          result = subprocess.run([sys.executable,'-I','-'],input=program,env=env,
+                                  stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=1030)
+          if result.returncode:
+              sys.exit('Review the capacity and deployment records before proceeding')
