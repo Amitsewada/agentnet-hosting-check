@@ -1,0 +1,96 @@
+name: Read hosting allowance
+run-name: usage-${{ inputs.request_id }}-${{ inputs.minimum }}
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Unique check reference
+        type: string
+        required: true
+      minimum:
+        description: Minimum remaining database write units
+        type: choice
+        options: ['200','500','900']
+        required: true
+permissions:
+  id-token: write
+jobs:
+  capacity:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check reported free allowance
+        shell: python
+        env:
+          MINIMUM: ${{ inputs.minimum }}
+        run: |
+          import datetime as dt, json, os, sys, urllib.request
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args): return None
+          def read(url,token):
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+token,'Accept':'application/json','User-Agent':'Hosting-Quota-Check/1'})
+              with urllib.request.build_opener(NoRedirect()).open(req,timeout=20) as response:
+                  return json.loads(response.read(524288))
+          def approved(body,repo,minimum,now):
+              usage=body['data']['usage']
+              limits=body['data']['limits']
+              metrics=limits['metrics']
+              rows=[metrics[k] for k in ('db.write_queries','d1.write_queries') if k in metrics]
+              if not rows: return False
+              for m in rows:
+                  if not isinstance(m,dict) or m.get('status')!='ok': return False
+                  if not all(type(m.get(k)) is int for k in ('used','limit','remaining')): return False
+                  if not (0<=m['used'] and m['limit']==1000 and m['remaining']==1000-m['used']
+                          and m['remaining']>=minimum and m['used']==rows[0]['used']): return False
+              clocks=[usage[k] for k in ('platformSyncedAt','cloudflareSyncedAt') if k in usage]
+              if not clocks or any(not isinstance(t,str) for t in clocks):return False
+              times=[dt.datetime.fromisoformat(t.replace('Z','+00:00')) for t in clocks]
+              if any(t.utcoffset()!=dt.timedelta(0) or t.date()!=now.date() or t>now for t in times):return False
+              synced=min(times)
+              # Allow additive maintenance on a quiet day only with enforced daily limits and 90% spare.
+              # All work involving agent enrollment requires fresh telemetry.
+              current=(now-synced).total_seconds()<=4500
+              if not current and minimum!=900:return False
+              state=body['data'].get('appLimitState') or {}
+              if state.get('suspended') or state.get('status') in ('suspended','blocked'):return False
+              if synced.utcoffset()!=dt.timedelta(0): return False
+              return (body['status']=='success' and usage['repository'].lower()==repo.lower()
+                  and usage['environment']=='alpha' and usage['date']==now.date().isoformat()
+                  and synced.date()==now.date() and synced<=now
+                  and limits['period']=='daily' and limits['mode']=='enforce' and limits['warnings']==[]
+                  and minimum in (200,500,900))
+          def summary(body,repo,now):
+              data=body.get('data',{})
+              limits=data.get('limits',{})
+              usage=data.get('usage',{})
+              metrics=limits.get('metrics',{})
+              print('Usage scope',body.get('status')=='success',str(usage.get('repository')).lower()==repo.lower(),usage.get('environment')=='alpha',usage.get('date')==now.date().isoformat())
+              print('Limit policy',limits.get('period')=='daily',limits.get('mode')=='enforce',limits.get('warnings')==[])
+              for k in ('db.write_queries','d1.write_queries'):
+                  value=metrics.get(k)
+                  if isinstance(value,dict):
+                      print('Write counter',k,value.get('status')=='ok',*[type(value.get(n)) is int for n in ('used','limit','remaining')],value.get('limit')==1000, 'spare for maintenance',type(value.get('remaining')) is int and value['remaining']>=900)
+                  else:print('No counter',k)
+              sync=usage.get('platformSyncedAt') or usage.get('cloudflareSyncedAt')
+              print('Telemetry present',bool(sync),bool(usage.get('platformSyncedAt')),bool(usage.get('cloudflareSyncedAt')))
+              if sync:
+                  age=(now-dt.datetime.fromisoformat(sync.replace('Z','+00:00'))).total_seconds()
+                  print('Telemetry current',0<=age<=4500,'hours',int(age//3600),'same day',sync[:10]==now.date().isoformat())
+          try:
+              phase='identity'
+              env=os.environ
+              repo=env['GITHUB_REPOSITORY']
+              token=read(env['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience=w7s.io',env['ACTIONS_ID_TOKEN_REQUEST_TOKEN'])['value']
+              phase='provider'
+              now=dt.datetime.now(dt.timezone.utc)
+              result=read('https://w7s.io/api/v1/usage/'+repo+'?environment=alpha&date='+now.date().isoformat(),token)
+              checked=dt.datetime.now(dt.timezone.utc)
+              phase='validation'
+              summary(result,repo,checked)
+              ok=checked.date()==now.date() and approved(result,repo,int(env['MINIMUM']),checked)
+          except Exception as error:
+              print('Stopped at',phase,type(error).__name__,getattr(error,'code',0))
+              ok=False
+          if not ok: sys.exit('Capacity unavailable or unverified')
+
